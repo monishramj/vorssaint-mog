@@ -612,26 +612,52 @@ swiftc "${APP_OPTIMIZATION_FLAGS[@]}" -incremental -enable-batch-mode -j "$(sysc
     "${BUILD_VARIANT_FLAGS[@]}" \
     "${APP_SOURCES[@]}" -o "build/$EXECUTABLE"
 
-echo "▸ Compiling protected fan helper…"
-swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${BUILD_VARIANT_FLAGS[@]}" \
-    Sources/Vorssaint/Services/FanControl/FanControlSupport.swift \
-    Sources/Vorssaint/Services/FanControl/FanControlXPC.swift \
-    Sources/Vorssaint/Services/SystemMonitor/SMCClient.swift \
-    Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift \
-    Sources/Vorssaint/Services/FanControl/FanControlHardware.swift \
-    Sources/FanControlHelper/main.swift \
-    -o "build/$FAN_HELPER_ID"
+# These two small products used to recompile on every run (about 7 s of a warm
+# build). Rebuild one only when its variant (debug/release, SDK) differs from the
+# one it was built with, or a source is newer than it. A release empties build/
+# first, so both marker and product go with it.
+stale() {
+    local product="$1" want="$2" source
+    shift 2
+    [[ -f "$product" && "$(cat "$product.build" 2>/dev/null)" == "$want" ]] || return 0
+    for source in "$@"; do
+        [[ "$source" -nt "$product" ]] && return 0
+    done
+    return 1
+}
+FAN_HELPER_SOURCES=(
+    Sources/Vorssaint/Services/FanControl/FanControlSupport.swift
+    Sources/Vorssaint/Services/FanControl/FanControlXPC.swift
+    Sources/Vorssaint/Services/SystemMonitor/SMCClient.swift
+    Sources/Vorssaint/Services/Metrics/TemperatureSensorSelector.swift
+    Sources/Vorssaint/Services/FanControl/FanControlHardware.swift
+    Sources/FanControlHelper/main.swift
+)
+NOW_PLAYING_SOURCES=(
+    Sources/NowPlayingAdapter/NowPlayingAdapter.swift
+    Sources/NowPlayingAdapter/NowPlayingQueue.swift
+    Sources/NowPlayingAdapter/NowPlayingSelection.swift
+    Sources/Vorssaint/Services/Notch/NotchPlaybackSource.swift
+    Sources/Vorssaint/Services/Notch/NotchPlaybackCommand.swift
+)
+BUILD_KEY="$BUILD_CONFIGURATION $SDK"
+if stale "build/$FAN_HELPER_ID" "$BUILD_KEY" "${FAN_HELPER_SOURCES[@]}"; then
+    echo "▸ Compiling protected fan helper…"
+    swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" "${BUILD_VARIANT_FLAGS[@]}" \
+        "${FAN_HELPER_SOURCES[@]}" \
+        -o "build/$FAN_HELPER_ID"
+    print -r -- "$BUILD_KEY" > "build/$FAN_HELPER_ID.build"
+fi
 "build/$FAN_HELPER_ID" --selftest
 
-echo "▸ Compiling Now Playing adapter…"
-swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" -emit-library \
-    -module-name VorssaintNowPlaying \
-    Sources/NowPlayingAdapter/NowPlayingAdapter.swift \
-    Sources/NowPlayingAdapter/NowPlayingQueue.swift \
-    Sources/NowPlayingAdapter/NowPlayingSelection.swift \
-    Sources/Vorssaint/Services/Notch/NotchPlaybackSource.swift \
-    Sources/Vorssaint/Services/Notch/NotchPlaybackCommand.swift \
-    -o "build/$NOW_PLAYING_ADAPTER"
+if stale "build/$NOW_PLAYING_ADAPTER" "$BUILD_KEY" "${NOW_PLAYING_SOURCES[@]}"; then
+    echo "▸ Compiling Now Playing adapter…"
+    swiftc -O -target "$TARGET" -sdk "$SDK" "${SDK_COMPAT_FLAGS[@]}" -emit-library \
+        -module-name VorssaintNowPlaying \
+        "${NOW_PLAYING_SOURCES[@]}" \
+        -o "build/$NOW_PLAYING_ADAPTER"
+    print -r -- "$BUILD_KEY" > "build/$NOW_PLAYING_ADAPTER.build"
+fi
 
 echo "▸ Generating app icon…"
 swift Tools/MakeIcon.swift build/AppIcon.iconset
